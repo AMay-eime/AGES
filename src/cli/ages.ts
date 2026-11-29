@@ -577,7 +577,7 @@ export async function cmdSchema(dir: string, names: string[]): Promise<string> {
   return out.join('\n');
 }
 
-const SHADER_HOWTO = `書き方（assets/ の下に .frag を置く）: 先頭のコメントが説明。uniform は1行に1つ「uniform float amount; // 0..1 =0 説明」（float・int・bool・vec2・vec3/vec4 は色 =#rrggbb・sampler2D は画像 =assets/x.png）。
+const SHADER_HOWTO = `書き方（assets/ の下に .frag を置く）: 先頭のコメントが説明。uniform は1行に1つ「uniform float amount; // 0..1 =0 説明」（float・int・bool・vec2・vec3/vec4 は色 =#rrggbb・sampler2D は画像 =assets/x.png。色でない vec4 はコメントに [data]（=1,2,3,4）。数の配列 float/vec2/vec4 名前[N]（=1,2 や =1,2;3,4。少なければ残りは 0。コードから毎フレーム書き換えてよい）を書ける）。
 関数 vec4 effect(vec4 c, vec2 uv) だけを書く（c はその点の色、uv はテクスチャの座標）。使えるもの: frameUV(uv)（コマの中の 0〜1、左上が 0）・pick(uv)（その座標の色。コマの外は透明）・u_texel（1px）・u_res（描く先の px）・u_time（秒）・v_color（tint と alpha）。#version・precision・main は書かない。
 コンパイルできるかはエディタが確かめ、エラーは ages check に「ファイル:行」で出る`;
 

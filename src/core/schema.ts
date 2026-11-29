@@ -254,9 +254,9 @@ export function checkAt(at: string, f: Field, v: unknown): string | null {
     case 'params': {
       // 名前と型は、選んだシェーダーと照らしてプロジェクトの検証で見る。ここでは形だけ
       if (!v || typeof v !== 'object' || Array.isArray(v)) return `${at} は { 名前: 値 } の形が必要です（${f.of} で選んだシェーダーの uniform）。受け取った値: ${short(v)}`;
+      // 中の値（数・色・数の配列・スクリプトの調整値の形など）は、選んだ形と照らしてプロジェクトの検証で見る
       for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
-        const ok = typeof x === 'number' || typeof x === 'boolean' || typeof x === 'string' || (Array.isArray(x) && x.every((n) => typeof n === 'number'));
-        if (!ok) return `${at}.${k} は数・true/false・色・[x, y] のどれかです。受け取った値: ${short(x)}`;
+        if (x === null || x === undefined || typeof x === 'function') return `${at}.${k} に値がありません。受け取った値: ${short(x)}`;
       }
       return null;
     }

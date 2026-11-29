@@ -12,6 +12,12 @@ export interface MatKey {
  * 同じ描き方か。同じシェーダー・同じ値・同じコマの範囲なら、物が違ってもまとめて描ける（issue #146）。
  * u_time・u_res は描くたびに同じ、u_texel は画像で決まり画像が変われば別に描くので、比べなくてよい
  */
+/** 値が同じか（数の配列・4つ組の並びは中まで） */
+function sameVal(x: unknown, y: unknown): boolean {
+  if (x === y) return true;
+  return Array.isArray(x) && Array.isArray(y) && x.length === y.length && x.every((v, i) => sameVal(v, y[i]));
+}
+
 export function sameMat(a: MatKey | null, b: MatKey | null): boolean {
   if (a === b) return true;
   if (!a || !b || a.prog !== b.prog) return false;
@@ -21,8 +27,7 @@ export function sameMat(a: MatKey | null, b: MatKey | null): boolean {
   for (const k of ka) {
     if (!(k in b.params)) return false;
     const x = a.params[k], y = b.params[k];
-    if (x === y) continue;
-    if (Array.isArray(x) && Array.isArray(y) && x.length === y.length && x.every((v, i) => v === y[i])) continue;
+    if (sameVal(x, y)) continue;
     return false;
   }
   return true;

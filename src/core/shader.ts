@@ -9,6 +9,12 @@
 // c はその点の色（画像の色 × Sprite の tint・alpha。画面全体なら画面の色）、uv はテクスチャの座標。
 // 使えるもの: frameUV(uv)（コマの中の 0〜1。左上が 0）、pick(uv)（その座標の色。コマの外は透明）、
 // u_texel（1ピクセルの大きさ）、u_res（描く先の大きさ px）、u_time（秒）
+//
+// 数の配列も書ける（float・vec2・vec4。N は数字）。値は数の並び（vec2・vec4 の配列なら 2つ・4つ組の並び）。
+// 渡した数が N より少なければ残りは 0。コードから毎フレーム書き換えると、そのフレームの描画に効く。
+//   uniform vec4 wins[16];   // 窓（x, y, 幅, 高さ）
+//   uniform float amp[16];   // 0..1 揺れ
+// vec4 は色として扱う。色でない 4つ組の数にするなら、コメントに [data] と書く: uniform vec4 box; // [data] =0,0,1,1
 import type { Field, StructField } from './schema.ts';
 
 export interface ShaderDef {
@@ -18,7 +24,7 @@ export interface ShaderDef {
   desc: string;
   /** 調整できる値（宣言の順） */
   uniforms: Record<string, Field>;
-  /** uniform の GLSL の型 */
+  /** uniform の GLSL の型（配列は float[16] の形、色でない vec4 は vec4data） */
   glsl: Record<string, string>;
   /** ファイルの中身そのまま */
   code: string;
@@ -29,8 +35,11 @@ export interface ShaderDef {
 /** シェーダーの中で使う名前（uniform には使えない） */
 export const RESERVED = ['effect', 'frameUV', 'pick', 'main'];
 
-const UNIFORM = /^\s*uniform\s+(?:(?:lowp|mediump|highp)\s+)?(\w+)\s+([A-Za-z_]\w*)\s*;\s*(?:\/\/\s*(.*))?$/;
+const UNIFORM = /^\s*uniform\s+(?:(?:lowp|mediump|highp)\s+)?(\w+)\s+([A-Za-z_]\w*)\s*(?:\[\s*(\w*)\s*\])?\s*;\s*(?:\/\/\s*(.*))?$/;
 const TYPES = ['float', 'int', 'bool', 'vec2', 'vec3', 'vec4', 'sampler2D'];
+/** 配列にできる型と、配列の長さの上限 */
+const ARRAY_TYPES = ['float', 'vec2', 'vec4'];
+const MAX_ARRAY = 256;
 const NUM = String.raw`-?(?:\d+\.?\d*|\.\d+)`;
 
 /** シェーダーのファイルを読む（宣言を調べるだけ。コンパイルできるかはエディタで確かめる） */
@@ -49,14 +58,25 @@ export function parseShader(path: string, code: string): ShaderDef {
     if (!/^\s*uniform\b/.test(line)) return;
     const m = UNIFORM.exec(line);
     if (!m) { def.errors.push(`${at}: uniform は1行に1つ、「uniform 型 名前; // 範囲 =既定値 説明」の形で書きます`); return; }
-    const [, type, name, comment = ''] = m;
+    const [, type, name, size, comment = ''] = m;
     if (!TYPES.includes(type)) { def.errors.push(`${at}: uniform の型 ${type} は使えません（使える型: ${TYPES.join(' ')}）`); return; }
     if (name.startsWith('u_') || RESERVED.includes(name)) { def.errors.push(`${at}: ${name} は AGES が使う名前です（u_ で始まる名前・${RESERVED.join('・')} 以外にします）`); return; }
     if (name in def.uniforms) { def.errors.push(`${at}: ${name} が2回宣言されています`); return; }
-    const f = fieldOf(type, comment, at, def.errors);
+    if (size !== undefined) {
+      if (!ARRAY_TYPES.includes(type)) { def.errors.push(`${at}: 配列にできる型は ${ARRAY_TYPES.join('・')} です（${type}[${size}] は使えません）`); return; }
+      const n = Number(size);
+      if (!/^\d+$/.test(size) || n < 1 || n > MAX_ARRAY) { def.errors.push(`${at}: 配列の長さは 1〜${MAX_ARRAY} の数字で書きます（${name}[${size}]。定数の名前は使えません）`); return; }
+      const f = arrayOf(type, n, comment, at, def.errors);
+      if (!f) return;
+      def.uniforms[name] = f;
+      def.glsl[name] = `${type}[${n}]`;
+      return;
+    }
+    const data = type === 'vec4' && DATA.test(comment);
+    const f = data ? vec4Data(comment.replace(DATA, ' '), at, def.errors) : fieldOf(type, comment, at, def.errors);
     if (!f) return;
     def.uniforms[name] = f;
-    def.glsl[name] = type;
+    def.glsl[name] = data ? 'vec4data' : type;
   });
   def.desc = desc.join(' ').trim();
   if (!/\bvec4\s+effect\s*\(\s*(?:in\s+)?vec4\s+\w+\s*,\s*(?:in\s+)?vec2\s+\w+\s*\)/.test(code)) {
@@ -113,6 +133,54 @@ function fieldOf(type: string, comment: string, at: string, errors: string[]): F
       return { type: 'asset', kind: 'image', default: def ?? '', ...(desc ? { desc } : {}) };
   }
   return null;
+}
+
+/** コメントの [data]: vec4 を色でなく 4つ組の数にする */
+const DATA = /(^|\s)\[data\](?=\s|$)/;
+
+/** コメントを 範囲・既定値（そのまま）・説明 に分ける */
+function splitComment(comment: string): { min?: number; max?: number; def?: string; desc?: string } {
+  let rest = comment.trim();
+  const out: { min?: number; max?: number; def?: string; desc?: string } = {};
+  const range = new RegExp(`^(${NUM})?\\.\\.(${NUM})?(?:\\s+|$)`).exec(rest);
+  if (range) {
+    if (range[1] !== undefined) out.min = Number(range[1]);
+    if (range[2] !== undefined) out.max = Number(range[2]);
+    rest = rest.slice(range[0].length);
+  }
+  const dm = /^=(\S+)(?:\s+|$)/.exec(rest);
+  if (dm) { out.def = dm[1]; rest = rest.slice(dm[0].length); }
+  if (rest.trim()) out.desc = rest.trim();
+  return out;
+}
+
+/** 4つ組の数（[data] の vec4）。既定値は =1,2,3,4 */
+function vec4Data(comment: string, at: string, errors: string[]): Field | null {
+  const c = splitComment(comment);
+  const v = c.def === undefined ? [0, 0, 0, 0] : c.def.split(',').map(Number);
+  if (v.length !== 4 || v.some((x) => !Number.isFinite(x))) { errors.push(`${at}: [data] の vec4 の既定値は =1,2,3,4 の形で書きます`); return null; }
+  return { type: 'list', of: { type: 'number', default: 0 }, min: 4, max: 4, default: v, ...(c.desc ? { desc: c.desc } : {}) };
+}
+
+/** 数の配列（float[N]・vec2[N]・vec4[N]）。既定値は float なら =1,2,3、vec2・vec4 なら =1,2;3,4 （; で区切る）。省くと空（全部 0） */
+function arrayOf(type: string, n: number, comment: string, at: string, errors: string[]): Field | null {
+  const c = splitComment(comment.replace(DATA, ' '));
+  const bad = (why: string) => { errors.push(`${at}: ${why}`); return null; };
+  const width = type === 'float' ? 1 : type === 'vec2' ? 2 : 4;
+  const num = (x: number): Field => ({ type: 'number', default: x, ...(c.min !== undefined ? { min: c.min } : {}), ...(c.max !== undefined ? { max: c.max } : {}) });
+  const of: Field = width === 1 ? num(0) : { type: 'list', of: num(0), min: width, max: width, default: Array(width).fill(0) };
+  let d: unknown[] = [];
+  if (c.def !== undefined) {
+    const items = width === 1 ? c.def.split(',').map(Number) : c.def.split(';').map((s) => s.split(',').map(Number));
+    if (width === 1 ? (items as number[]).some((x) => !Number.isFinite(x)) : (items as number[][]).some((v) => v.length !== width || v.some((x) => !Number.isFinite(x)))) {
+      return bad(`${type}[${n}] の既定値は ${width === 1 ? '=1,2,3' : `=${Array(width).fill(0).join(',')};…（${width}つ組を ; で区切る）`} の形で書きます`);
+    }
+    if (items.length > n) return bad(`既定値が ${items.length} 個あり、配列の長さ ${n} を超えています`);
+    const flat = (items as unknown[]).flat() as number[];
+    if (flat.some((x) => (c.min !== undefined && x < c.min) || (c.max !== undefined && x > c.max))) return bad(`既定値が範囲 ${c.min ?? ''}..${c.max ?? ''} の外です`);
+    d = items;
+  }
+  return { type: 'list', of, max: n, default: d, ...(c.desc ? { desc: c.desc } : {}) };
 }
 
 /** 調整できる値を、構造体の型にする（住所の解決・検証・エディタの欄に使う） */

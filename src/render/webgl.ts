@@ -33,6 +33,8 @@ interface Prog {
   prog: WebGLProgram;
   def: ShaderDef;
   loc: Map<string, WebGLUniformLocation | null>;
+  /** 配列の uniform に渡す入れ物（名前ごとに使い回す） */
+  arr?: Map<string, Float32Array>;
 }
 
 /** 効果つきで描くときの設定（同じものが続く間はまとめて描く） */
@@ -751,6 +753,24 @@ export class Renderer {
         case 'vec2': { const [x, y] = v as number[]; gl.uniform2f(loc, x, y); break; }
         case 'vec3': gl.uniform3f(loc, ...this.rgb(String(v))); break;
         case 'vec4': gl.uniform4f(loc, ...this.rgb(String(v)), 1); break;
+        case 'vec4data': { const a = Array.isArray(v) ? (v as unknown[]) : []; gl.uniform4f(loc, Number(a[0] ?? 0), Number(a[1] ?? 0), Number(a[2] ?? 0), Number(a[3] ?? 0)); break; }
+        default: {
+          // 数の配列（float[N]・vec2[N]・vec4[N]）: 足りない分は 0、多い分は切る
+          const am = /^(float|vec2|vec4)\[(\d+)\]$/.exec(type);
+          if (!am) break;
+          const w = am[1] === 'float' ? 1 : am[1] === 'vec2' ? 2 : 4, n = Number(am[2]);
+          const buf = (p.arr ??= new Map()).get(name) ?? new Float32Array(n * w);
+          p.arr.set(name, buf);
+          buf.fill(0);
+          const list = Array.isArray(v) ? (v as unknown[]) : [];
+          for (let i = 0; i < Math.min(n, list.length); i++) {
+            const x = list[i];
+            if (w === 1) buf[i] = Number(x) || 0;
+            else if (Array.isArray(x)) for (let j = 0; j < w; j++) buf[i * w + j] = Number(x[j]) || 0;
+          }
+          if (w === 1) gl.uniform1fv(loc, buf); else if (w === 2) gl.uniform2fv(loc, buf); else gl.uniform4fv(loc, buf);
+          break;
+        }
         case 'sampler2D': {
           const tx = v ? this.texture(String(v)) : this.white;
           gl.activeTexture(gl.TEXTURE0 + unit);
