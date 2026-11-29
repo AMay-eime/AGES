@@ -129,7 +129,8 @@ test('3D シーン: 選ぶ・動かす・回す・大きさ・視点・足す', 
     await ev(`[...document.querySelectorAll('.toolbar button')].find((x) => x.textContent === '＋ 足す').click()`);
     await ev(`[...document.querySelectorAll('.menu div')].find((x) => x.textContent === '箱').click()`);
     await waitFor('added', 8000, async () => ((await saved('box2')) ? true : undefined));
-    assert.equal(await ev(`ages.selectedIds().join()`), 'box2');
+    // 足した物を選ぶのは、保存の知らせの後になることがある
+    await waitFor('足した物を選ぶ', 8000, async () => ((await ev(`ages.selectedIds().join()`)) === 'box2' ? true : undefined));
 
     // 当たり判定を、選んだ物の形に合わせて付ける（球なら球・同じ太さ）
     const collider = async (id: string) => JSON.parse(await readFile(join(dir, 'scenes', 'main.scene.json'), 'utf8')).entities.find((e: { id: string }) => e.id === id)?.components.Collider3D;

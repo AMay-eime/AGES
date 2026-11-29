@@ -162,3 +162,27 @@ test('ctx.prefab: ゲームのコードからプレハブの中身を読む（�
   assert.equal(g.ctx.prefab('nothing'), undefined);
   await rm(dir, { recursive: true, force: true });
 });
+
+test('1回のバッチで元を変えたあと、派生・置いた物をバッチの前の値に戻すと、上書きとして残る（#163）', async () => {
+  const dir = await fresh();
+  const p = await Project.load(dir);
+  await p.apply([{ op: 'addPrefab', name: 'enemy2', base: 'enemy' }, { op: 'addPrefab', name: 'enemy3', base: 'enemy2' }, { op: 'addEntity', scene: 'main', entity: { id: 'e9', prefab: 'enemy' } }], ai);
+  const r = await p.apply([
+    { op: 'set', path: '@enemy.Velocity.vy', value: 5 },
+    { op: 'set', path: '@enemy2.Velocity.vy', value: 2 },
+    { op: 'set', path: 'main#e9.Velocity.vy', value: 2 },
+  ], ai);
+  assert.deepEqual((await fileOf(dir, 'enemy2')).components, { Velocity: { vy: 2 } });
+  assert.deepEqual(p.docs.scenes.get('main')!.entities.find((e) => e.id === 'e9')!.components, { Velocity: { vy: 2 } });
+  assert.equal(resolvePrefab(p.docs.prefabs, 'enemy3').components.Velocity.vy, 2, '孫は派生の値を受け継ぐ');
+  assert.ok(r.changes.some((c) => c.path === '@enemy2.Velocity.vy' && !c.auto && c.to === 2), JSON.stringify(r.changes));
+  assert.ok(!r.changes.some((c) => c.path.startsWith('@enemy2.') && c.auto), '派生は値が変わっていないので（自動）は出ない');
+  // 元を変えずに、派生だけを元と同じ値にしても、上書きは増えない
+  await p.apply([{ op: 'set', path: '@enemy.Velocity.vx', value: 1 }], ai);
+  const r2 = await p.apply([{ op: 'set', path: '@enemy2.Velocity.vx', value: 1 }], ai);
+  assert.equal(r2.changes.length, 0);
+  assert.deepEqual((await fileOf(dir, 'enemy2')).components, { Velocity: { vy: 2 } });
+  // 派生で先に変えた値は、同じバッチで元を変えても残る
+  await p.apply([{ op: 'set', path: '@enemy2.Health.hp', value: 7 }, { op: 'set', path: '@enemy.Velocity.vx', value: 3 }, { op: 'set', path: '@enemy2.Velocity.vx', value: 1 }], ai);
+  assert.deepEqual((await fileOf(dir, 'enemy2')).components, { Velocity: { vy: 2, vx: 1 }, Health: { hp: 7 } });
+});
