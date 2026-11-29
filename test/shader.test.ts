@@ -1,7 +1,7 @@
 // 段階2-10: シェーダー（画像ごとの効果・画面全体の後処理）
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cp, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Project } from '../src/project/project.ts';
@@ -160,4 +160,82 @@ uniform float width; // 0-40 =0 縁の太さ
 vec4 effect(vec4 c, vec2 uv) { return c; }
 `);
   assert.match(await cmdCheck(dir), /assets\/shaders\/bad\.frag:2: コメント「0-40 =0 縁の太さ」の範囲・既定値が読めません/);
+});
+
+const WINS = `// 窓をいくつも描く
+uniform vec4 wins[4]; // 0..1 窓（左, 上, 右, 下）
+uniform float level[3]; // 0..1 =0.5,1 明るさ
+uniform vec2 pts[2]; // =1,2;3,4 点
+uniform vec4 box; // [data] =0,0,0,0 青い四角
+vec4 effect(vec4 c, vec2 uv) {
+  vec2 f = frameUV(uv);
+  for (int i = 0; i < 4; i++) {
+    vec4 w = wins[i];
+    if (w.z > w.x && f.x >= w.x && f.x <= w.z && f.y >= w.y && f.y <= w.w) return vec4(level[1], 0.0, 0.0, 1.0);
+  }
+  if (f.x >= box.x && f.x <= box.z && f.y >= box.y && f.y <= box.w) return vec4(0.0, 0.0, 1.0, 1.0);
+  return vec4(0.0, 0.0, 0.0, 1.0);
+}
+`;
+
+test('シェーダーの配列と、色でない vec4（[data]）: 読み方・既定値・検証（#166）', async () => {
+  const d = parseShader('assets/shaders/wins.frag', WINS);
+  assert.deepEqual(d.errors, []);
+  assert.equal(d.glsl.wins, 'vec4[4]');
+  assert.equal(d.glsl.box, 'vec4data');
+  assert.deepEqual(d.uniforms.level.default, [0.5, 1]);
+  assert.deepEqual(d.uniforms.pts.default, [[1, 2], [3, 4]]);
+  assert.deepEqual(d.uniforms.box.default, [0, 0, 0, 0]);
+  const bad = (line: string) => parseShader('x.frag', `${line}\nvec4 effect(vec4 c, vec2 uv) { return c; }\n`).errors.join('\n');
+  assert.match(bad('uniform float a[2]; // =1,2,3'), /既定値が 3 個あり、配列の長さ 2 を超えています/);
+  assert.match(bad('uniform vec2 a[2]; // =1,2;3'), /vec2\[2\] の既定値は =0,0;…/);
+  assert.match(bad('uniform int a[2];'), /配列にできる型は float・vec2・vec4 です/);
+  assert.match(bad('uniform float a[N];'), /配列の長さは 1〜256 の数字で書きます/);
+  assert.match(bad('uniform vec4 b; // [data] =1,2'), /\[data\] の vec4 の既定値は =1,2,3,4/);
+  assert.equal(parseShader('x.frag', 'uniform vec4 c; // =#ff0000 色\nvec4 effect(vec4 c, vec2 uv) { return c; }').uniforms.c.type, 'color', '色の vec4 は今のまま');
+  // 値の検証: 長さ・型
+  const dir = await fresh();
+  await mkdir(join(dir, 'assets/shaders'), { recursive: true });
+  await writeFile(join(dir, 'assets/shaders/wins.frag'), WINS);
+  const p = await Project.load(dir);
+  await p.apply([{ op: 'set', path: 'main#vignette.PostEffect.shader', value: 'assets/shaders/wins.frag' }], ai);
+  await p.apply([{ op: 'set', path: 'main#vignette.PostEffect.params.wins', value: [[0, 0, 0.5, 0.5]] }], ai);
+  await assert.rejects(p.apply([{ op: 'set', path: 'main#vignette.PostEffect.params.wins', value: [[0, 0, 1, 1], [0, 0, 1, 1], [0, 0, 1, 1], [0, 0, 1, 1], [0, 0, 1, 1]] }], ai), /4 個まで/);
+  await assert.rejects(p.apply([{ op: 'set', path: 'main#vignette.PostEffect.params.box', value: [1, 2] }], ai), /4 個以上/);
+  await assert.rejects(p.apply([{ op: 'set', path: 'main#vignette.PostEffect.params.wins[0][1]', value: 'x' }], ai), /数/);
+  assert.match(await cmdSchema(dir, ["assets/shaders/wins.frag"]), /wins list<list<num 0..1>\(4..4個\)>\(0..4個\)=\[\] — 窓/);
+});
+
+test('シェーダーの配列: 渡した分だけ効き、残りは 0。コードから毎フレーム変えると、そのフレームの絵になる（#166）', { skip: !findChrome() && 'Chrome がない' }, async () => {
+  const dir = await fresh();
+  await mkdir(join(dir, 'assets/shaders'), { recursive: true });
+  await writeFile(join(dir, 'assets/shaders/wins.frag'), WINS);
+  // 毎フレーム、窓の右端を変えるシステム（偶数フレームは 0.75、奇数は 0.25）
+  await writeFile(join(dir, 'game', 'wins.ts'), `import { defineSystem } from 'ages';
+export const wins = defineSystem({
+  name: 'wins', desc: '窓を動かす', reads: ['PostEffect'],
+  update({ world, frame }) {
+    for (const e of world.query('PostEffect')) e.c.PostEffect.params.wins = [[0, 0, frame % 2 ? 0.25 : 0.75, 0.5]];
+  },
+});
+`);
+  const idx = join(dir, 'game', 'index.ts');
+  await writeFile(idx, (await readFile(idx, 'utf8')).replace("import * as T from './tables.ts';", "import * as T from './tables.ts';\nimport { wins } from './wins.ts';").replace('S.resultScreen]', 'S.resultScreen, wins]'));
+  const p = await Project.load(dir);
+  await p.apply([{ op: 'set', path: 'main#vignette.PostEffect.shader', value: 'assets/shaders/wins.frag' }, { op: 'set', path: 'main#vignette.PostEffect.params.box', value: [0.5, 0.5, 1, 1] }], ai);
+  const out = await cmdRun(dir, { frames: '41', shot: '40,41', 'shot-scale': '0.5' });
+  assert.doesNotMatch(out, /⚠/, out);
+  const { decodePng } = await import('../src/project/png.ts');
+  // そのフレームの値（Node で同じだけ進めた）
+  const g = p.newGame();
+  const at = (n: number) => { while (g.frame < n) g.step(); return (g.world.query('PostEffect')[0].c.PostEffect.params.wins as number[][])[0][2]; };
+  for (const f of [40, 41]) {
+    const right = at(f);
+    const png = decodePng(await readFile(join(dir, `.ages/shots/main-f${f}.png`)));
+    const px = (fx: number, fy: number) => { const i = (Math.floor(fy * png.h) * png.w + Math.floor(fx * png.w)) * 4; return [png.data[i], png.data[i + 1], png.data[i + 2]]; };
+    assert.deepEqual(px(0.1, 0.1), [255, 0, 0], `f${f}: 窓の中は赤（level[1]=1）`);
+    assert.deepEqual(px(0.5, 0.1), right > 0.5 ? [255, 0, 0] : [0, 0, 0], `f${f}: 窓の右端 ${right}（そのフレームの値）`);
+    assert.deepEqual(px(0.9, 0.1), [0, 0, 0], `f${f}: 渡していない窓（0）は描かない`);
+    assert.deepEqual(px(0.75, 0.75), [0, 0, 255], `f${f}: [data] の vec4`);
+  }
 });
