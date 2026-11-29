@@ -457,6 +457,7 @@ export function applyOps(docs: Docs, reg: Registry, ops: Op[]): PatchResult {
   const itrack = new InstanceTrack(work);
   itrack.addAll();
   ops.forEach((op, i) => {
+    const n0 = changes.length;
     try {
       if (op.op === 'moveAsset' || op.op === 'removeAsset') assetOp(work, reg, op, changes, dirty, files);
       else if (op.op === 'addScene' || op.op === 'removeScene' || op.op === 'renameScene' || op.op === 'setScene') sceneOp(work, reg, op, changes, dirty, itrack);
@@ -465,6 +466,8 @@ export function applyOps(docs: Docs, reg: Registry, ops: Op[]): PatchResult {
       else if ((op.op === 'addComponent' || op.op === 'removeComponent') && parseAddress(op.target).child?.length) childComponent(work, reg, op, changes, dirty);
       else if (op.op === 'linkPrefab') linkPrefab(work, reg, op, changes, dirty, itrack);
       else applyOne(work, reg, op, changes, dirty, itrack);
+      // プレハブを変えたら、派生・置いた物の写しを重ね直す（後の操作が、新しく受け継いだ値と比べるように。issue #163）
+      if (i < ops.length - 1 && changes.slice(n0).some((c) => c.path.startsWith('@') || c.path.startsWith('prefab:'))) { track.sync(); itrack.sync(); }
     } catch (err) {
       throw new PatchError(i, err instanceof Error ? err.message : String(err));
     }
@@ -955,6 +958,11 @@ interface Tracked {
   /** 操作の前のファイルの中身（元からの差） */
   raw: PrefabDoc;
   isNew: boolean;
+  /** バッチの前の写しと中身（before・raw は、同じバッチで元が変わると重ね直す。変更の一覧・変わったかの判断はこちらで） */
+  start?: PrefabDoc;
+  raw0?: PrefabDoc;
+  /** いま重ねている元（の部品）。元が変わったら重ね直す */
+  baseSeen?: Record<string, Record<string, unknown>>;
 }
 
 /** 派生のプレハブを、操作のあいだだけ元と重ねた写しにしておく */
@@ -971,8 +979,38 @@ class VariantTrack {
     let resolved: PrefabDoc;
     try { resolved = resolvePrefab(this.docs.prefabs, name); } catch { return; } // 元がない・輪: そのまま（検証で知らせる）
     const copy: PrefabDoc = { name, base: raw.base, ...(resolved.desc ? { desc: resolved.desc } : {}), ...(resolved.tags ? { tags: [...resolved.tags] } : {}), ...(raw.remove ? { remove: [...raw.remove] } : {}), ...(raw.params ? { params: [...raw.params] } : {}), components: structuredClone(resolved.components), ...(raw.children ? { children: structuredClone(raw.children) } : {}) };
+    let baseSeen: Tracked['baseSeen'];
+    try { baseSeen = structuredClone(resolvePrefab(this.docs.prefabs, raw.base!).components); } catch { /* 元がない */ }
     this.docs.prefabs.set(name, copy);
-    this.items.set(name, { orig: name, before: structuredClone(copy), raw: structuredClone(raw), isNew });
+    this.items.set(name, { orig: name, before: structuredClone(copy), raw: structuredClone(raw), isNew, baseSeen });
+  }
+
+  /**
+   * 同じバッチの前の操作で元が変わった派生を、いまの元に重ね直す（issue #163）。
+   * それまでに派生で変えた値は残し、受け継いでいる値は新しい元の値にする。後の操作は、新しい値と比べて変わったかを決める
+   */
+  sync(): void {
+    const depth = (n: string) => { try { return baseChain(this.docs.prefabs, n).length; } catch { return 0; } };
+    for (const n of [...this.items.keys()].sort((a, b) => depth(a) - depth(b))) {
+      const t = this.items.get(n)!;
+      const cur = this.docs.prefabs.get(n);
+      if (!cur?.base || !t.baseSeen) continue;
+      let base: PrefabDoc;
+      try { base = resolvePrefab(this.docs.prefabs, cur.base); } catch { continue; }
+      if (same(base.components, t.baseSeen)) continue;
+      // いままでに派生で変えた値（古い元との差）を、新しい元に重ねる
+      const own = diffBack(t, cur, { name: cur.base, components: t.baseSeen });
+      this.docs.prefabs.set(n, own);
+      let resolved: PrefabDoc;
+      try { resolved = resolvePrefab(this.docs.prefabs, n); } catch { this.docs.prefabs.set(n, cur); continue; }
+      const copy: PrefabDoc = { ...cur, ...(resolved.desc ? { desc: resolved.desc } : {}), ...(resolved.tags ? { tags: [...resolved.tags] } : {}), components: structuredClone(resolved.components) };
+      this.docs.prefabs.set(n, copy);
+      t.start ??= t.before;
+      t.raw0 ??= t.raw;
+      t.before = structuredClone(copy);
+      t.raw = own;
+      t.baseSeen = structuredClone(base.components);
+    }
   }
 
   rename(from: string, to: string): void {
@@ -994,8 +1032,9 @@ class VariantTrack {
       const after = this.docs.prefabs.get(n);
       if (!after?.base) continue;
       const raw = diffBack(t, after, resolvePrefab(this.docs.prefabs, after.base));
-      const changed = t.isNew || n !== t.orig || !same(raw, t.raw);
-      this.docs.prefabs.set(n, changed ? raw : t.raw);
+      const raw0 = t.raw0 ?? t.raw;
+      const changed = t.isNew || n !== t.orig || !same(raw, raw0);
+      this.docs.prefabs.set(n, changed ? raw : raw0);
       if (changed) dirty.add(`prefab:${n}`);
       else dirty.delete(`prefab:${n}`);
     }
@@ -1010,8 +1049,9 @@ class VariantTrack {
       let now: PrefabDoc;
       try { now = resolvePrefab(this.docs.prefabs, n); } catch { continue; }
       const via = '@' + raw.base;
-      for (const c of new Set([...Object.keys(t.before.components), ...Object.keys(now.components)])) {
-        const b = t.before.components[c], a = now.components[c], at = `@${n}.${c}`;
+      const start = t.start ?? t.before;
+      for (const c of new Set([...Object.keys(start.components), ...Object.keys(now.components)])) {
+        const b = start.components[c], a = now.components[c], at = `@${n}.${c}`;
         if (!a || !b) {
           if (a !== b && !covered(at) && !changes.some((x) => x.path.startsWith(at + '.'))) changes.push({ path: at, ...(b ? { from: b } : {}), to: a ? 'added' : 'removed', auto: true, via });
           continue;
@@ -1087,6 +1127,11 @@ interface TrackedEntity {
   /** 操作の前のファイルの中身（プレハブとの差） */
   raw: EntityData;
   isNew: boolean;
+  /** バッチの前の写しと中身（Tracked と同じ） */
+  start?: EntityData;
+  raw0?: EntityData;
+  /** いま重ねているプレハブ（の部品） */
+  baseSeen?: Record<string, Record<string, unknown>>;
 }
 
 /** シーンに置いたプレハブのインスタンスを、操作のあいだだけプレハブと重ねた写しにしておく（VariantTrack と同じやり方） */
@@ -1110,8 +1155,34 @@ class InstanceTrack {
     let resolved: EntityData;
     try { resolved = resolveEntity(this.docs.prefabs, raw); } catch { return; } // プレハブがない: そのまま（検証で知らせる）
     const copy: EntityData = { id: raw.id, name: raw.name, prefab: raw.prefab, ...(resolved.tags ? { tags: [...resolved.tags] } : {}), ...(raw.remove ? { remove: [...raw.remove] } : {}), components: structuredClone(resolved.components), ...(raw.children ? { children: structuredClone(raw.children) } : {}) };
+    let baseSeen: TrackedEntity['baseSeen'];
+    try { baseSeen = raw.prefab ? structuredClone(resolvePrefab(this.docs.prefabs, raw.prefab).components) : undefined; } catch { /* プレハブがない */ }
     sc.entities[i] = copy;
-    this.items.set(`${scene}#${id}`, { scene, id, before: structuredClone(copy), raw: structuredClone(raw), isNew });
+    this.items.set(`${scene}#${id}`, { scene, id, before: structuredClone(copy), raw: structuredClone(raw), isNew, baseSeen });
+  }
+
+  /** 同じバッチの前の操作でプレハブが変わったインスタンスを、いまのプレハブに重ね直す（VariantTrack.sync と同じ） */
+  sync(): void {
+    for (const t of this.items.values()) {
+      const sc = this.docs.scenes.get(t.scene);
+      const i = sc?.entities.findIndex((e) => e.id === t.id) ?? -1;
+      if (!sc || i < 0 || !t.baseSeen) continue;
+      const cur = sc.entities[i];
+      if (!cur.prefab) continue;
+      let base: PrefabDoc;
+      try { base = resolvePrefab(this.docs.prefabs, cur.prefab); } catch { continue; }
+      if (same(base.components, t.baseSeen)) continue;
+      const own = diffEntity(t, cur, { name: cur.prefab, components: t.baseSeen });
+      let resolved: EntityData;
+      try { resolved = resolveEntity(this.docs.prefabs, own); } catch { continue; }
+      const copy: EntityData = { ...cur, ...(resolved.tags ? { tags: [...resolved.tags] } : {}), components: structuredClone(resolved.components) };
+      sc.entities[i] = copy;
+      t.start ??= t.before;
+      t.raw0 ??= t.raw;
+      t.before = structuredClone(copy);
+      t.raw = own;
+      t.baseSeen = structuredClone(base.components);
+    }
   }
 
   drop(scene: string, id: string): void {
@@ -1141,8 +1212,9 @@ class InstanceTrack {
       let base: PrefabDoc;
       try { base = resolvePrefab(this.docs.prefabs, after.prefab); } catch { continue; }
       const raw = diffEntity(t, after, base);
-      const changed = t.isNew || !same(raw, t.raw);
-      sc.entities[i] = changed ? raw : t.raw;
+      const raw0 = t.raw0 ?? t.raw;
+      const changed = t.isNew || !same(raw, raw0);
+      sc.entities[i] = changed ? raw : raw0;
       if (changed) dirty.add(`scene:${t.scene}`);
     }
   }
@@ -1157,8 +1229,9 @@ class InstanceTrack {
       let now: EntityData;
       try { now = resolveEntity(this.docs.prefabs, raw); } catch { continue; }
       const via = '@' + raw.prefab;
-      for (const c of new Set([...Object.keys(t.before.components), ...Object.keys(now.components)])) {
-        const b = t.before.components[c], a = now.components[c], at = `${t.scene}#${t.id}.${c}`;
+      const start = t.start ?? t.before;
+      for (const c of new Set([...Object.keys(start.components), ...Object.keys(now.components)])) {
+        const b = start.components[c], a = now.components[c], at = `${t.scene}#${t.id}.${c}`;
         if (!a || !b) {
           if (a !== b && !covered(at) && !changes.some((x) => x.path.startsWith(at + '.'))) changes.push({ path: at, ...(b ? { from: b } : {}), to: a ? 'added' : 'removed', auto: true, via });
           continue;
