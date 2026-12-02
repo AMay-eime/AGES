@@ -8,7 +8,8 @@ import { camerasOf, defaultCamera, worldToScreen, type CameraView } from '../cor
 import { layoutUI, type UiRect } from '../core/ui.ts';
 import { collectDrawables, cornersOf, dashSpans, dashedBands, ellipsePerimeter, lineCorners, pointInCorners, ringPiece, spriteGeometry, strokeBands, tileSpans, type Corners } from './geom.ts';
 import { ParticleSim } from './particles.ts';
-import { STD_SHADERS, codeHash, wrapShader, type ShaderDef } from '../core/shader.ts';
+import { PREPASS_SHADERS, STD_SHADERS, codeHash, wrapShader, type ShaderDef } from '../core/shader.ts';
+import { PrePass } from './prepass.ts';
 import type { PackageDef } from '../core/packages.ts';
 import type { RenderLayer } from './layer.ts';
 import { sameMat } from './batch.ts';
@@ -43,6 +44,10 @@ interface Mat {
   params: Record<string, unknown>;
   /** コマの範囲 (u0, v0, u1, v1) */
   rect: [number, number, number, number];
+  /** 後処理の物の ID（std:motionblur の前の絵を物ごとに持つ） */
+  key?: string;
+  /** u_extra に渡す絵（std:bloom・std:motionblur の準備） */
+  extra?: WebGLTexture;
 }
 
 interface Tex {
@@ -92,6 +97,10 @@ export interface DrawOptions {
   design?: { width: number; height: number };
   /** カメラを使わず、この視点で全部の層を描く（エディタの自由な視点） */
   view?: CameraView;
+  /** ゲームのフレーム（std:motionblur が、同じフレームの描き直しで重ねない・飛んだら残像を消すのに使う。省くと描くたびに進んだとする） */
+  frame?: number;
+  /** std:motionblur の前の絵を捨てて、ここから重ね始める（撮るときの描き始め） */
+  trailReset?: boolean;
   /** 画面全体を覆う色（シーンの切り替えのフェード。Game.overlay() の値） */
   overlay?: { color: string; alpha: number } | null;
   /** 画面全体の後処理（PostEffect）をかけるか（既定 true。エディタの自由な視点ではかけない） */
@@ -158,6 +167,10 @@ export class Renderer {
   /** 円の枠（太さの割合ごと） */
   private rings = new Map<number, Tex>();
   private frameNo = 0;
+  /** 後処理の前の準備（std:bloom・std:motionblur） */
+  private pre: PrePass | null = null;
+  private drawFrame: number | undefined;
+  private trailReset = false;
   private colors = new Map<string, [number, number, number]>();
   private measure: CanvasRenderingContext2D;
 
@@ -246,6 +259,8 @@ export class Renderer {
     const gl = this.gl;
     const W = this.canvas.width, H = this.canvas.height;
     this.frameNo++;
+    this.drawFrame = o.frame;
+    this.trailReset = !!o.trailReset;
     gl.viewport(0, 0, W, H);
     this.resW = W; this.resH = H;
     this.shapes = [];
@@ -780,6 +795,11 @@ export class Renderer {
         }
       }
     }
+    if (m.extra) {
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindTexture(gl.TEXTURE_2D, m.extra);
+      gl.uniform1i(u('u_extra'), unit++);
+    }
     gl.activeTexture(gl.TEXTURE0);
   }
 
@@ -834,7 +854,7 @@ export class Renderer {
       const ci = e.c.PostEffect.camera ? this.cams.findIndex((c) => c.id === e.c.PostEffect.camera) : -1;
       const at = ci >= 0 ? ci : -1;
       if (!out.has(at)) out.set(at, []);
-      out.get(at)!.push({ prog, params: e.c.PostEffect.params ?? {}, rect: rectOf(at >= 0 ? [this.cams[at]] : this.cams) });
+      out.get(at)!.push({ prog, params: e.c.PostEffect.params ?? {}, rect: rectOf(at >= 0 ? [this.cams[at]] : this.cams), key: e.id });
     }
     return out;
   }
@@ -869,13 +889,38 @@ export class Renderer {
     const gl = this.gl;
     passes.forEach((m, i) => {
       const last = i === passes.length - 1;
+      let tex: Tex = { tex: this.fbo!.tex[src], w: W, h: H, ready: true };
+      const path = m?.prog.def.path;
+      if (m && path && PREPASS_SHADERS.has(path)) {
+        this.flush();
+        const pre = (this.pre ??= new PrePass(gl));
+        if (path === 'std:bloom') {
+          m = { ...m, extra: pre.bloom(tex.tex, W, H, m.params) };
+          this.restore2D();
+          gl.useProgram(this.prog);
+          gl.viewport(0, 0, W, H);
+          this.curTex = null;
+        } else {
+          // 動きのぶれ: 前の絵と重ねた結果を、この物の前の絵の入れ物に描き、それを次へ渡す
+          const key = m.key ?? '';
+          const h = pre.historyBegin(key, W, H, this.drawFrame, this.trailReset);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, h.out.fb);
+          gl.viewport(0, 0, W, H);
+          this.quad(tex, 'none', [0, 0, W, 0, W, H, 0, H], 0, 1, 1, 0, '#ffffff', 1, { ...m, extra: h.prev ?? tex.tex });
+          this.flush();
+          pre.historyEnd(key);
+          this.curTex = null;
+          tex = { tex: h.out.tex, w: W, h: H, ready: true };
+          m = null;
+        }
+      }
       gl.bindFramebuffer(gl.FRAMEBUFFER, last && toScreen ? null : this.target(W, H, 1 - src));
-      const tex: Tex = { tex: this.fbo!.tex[src], w: W, h: H, ready: true };
       // 画面の外のテクスチャは上下が逆なので、左上の頂点に v=1 を当てる
       this.quad(tex, 'none', [0, 0, W, 0, W, H, 0, H], 0, 1, 1, 0, '#ffffff', 1, m);
       this.flush();
       src = 1 - src;
     });
+    this.pre?.sweep();
     this.curTex = null;
     return src;
   }

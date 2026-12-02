@@ -225,7 +225,7 @@ async function main(): Promise<void> {
         }
       } else acc = 0;
       const overlay = status.loading ? { color: game.transition?.color ?? '#000000', alpha: game.transition ? 1 : 0 } : game.overlay();
-      renderer.draw(game.world, { background: v.background, design: { width: v.width, height: v.height }, overlay, particles: { dt: status.loading ? 0 : dt }, post: true });
+      renderer.draw(game.world, { background: v.background, design: { width: v.width, height: v.height }, overlay, particles: { dt: status.loading ? 0 : dt }, post: true, frame: game.frame });
       status.frame = game.frame;
       status.scene = game.sceneName;
     } catch (e) {

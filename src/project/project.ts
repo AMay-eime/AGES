@@ -27,7 +27,7 @@ import { revert as revertValue, same } from '../core/revert.ts';
 import { FIT_MODES } from '../core/camera.ts';
 import { KNOWN_AXES, KNOWN_BUTTONS } from '../core/input.ts';
 import { checkSheet, checkSheetImage, findFrame, frameCount, sheetPathOf, type SheetDef } from '../core/sheet.ts';
-import { shaderMap } from '../core/shader.ts';
+import { PREPASS_SHADERS, shaderMap } from '../core/shader.ts';
 import { besideLoop } from '../core/ui.ts';
 import type { SaveStore } from '../core/save.ts';
 import { LANG_RE, codeTextRefs, languagesOf, missingText } from '../core/i18n.ts';
@@ -671,6 +671,8 @@ export class Project {
         if (!def) continue;
         for (const [k, f] of Object.entries(def.fields)) {
           if (k in values) this.checkNested(`${where}.${name}.${k}`, f.type === 'params' ? (this.registry.paramsShape(values[f.of]) ?? f) : f, values[k], errs);
+          // 前の準備が要る標準の後処理（にじみ・ぶれ）は画面全体用
+          if (name === 'Effect' && k === 'shader' && typeof values[k] === 'string' && PREPASS_SHADERS.has(values[k] as string)) errs.push(`${where}.Effect.shader: ${values[k]} は画面全体の後処理（PostEffect）用です。PostEffect に付けます`);
           // スクリプトの調整値: 選んだ名前の形がない（名前を変えた・消した）。書いてある値は消さずに残すので、知らせる
           if (f.type === 'params' && def.fields[f.of]?.type !== 'asset') {
             const sel = values[f.of] ?? defaultOf(def.fields[f.of]);

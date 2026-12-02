@@ -723,7 +723,7 @@ export function gamePanel(app: App): Panel & { canvas: HTMLCanvasElement } {
     const particles = p ? { dt: p.paused || p.loading ? 0 : dt } : { dt, preview: selId ? [selId] : [] };
     const td = performance.now();
     renderer.usePackages(app.registry?.packages ?? []);
-    renderer.draw(w, { background: app.state.config.view.background, design: d, view: viewMode === 'free' ? free : undefined, overlay, particles, post: viewMode !== 'free' });
+    renderer.draw(w, { background: app.state.config.view.background, design: d, view: viewMode === 'free' ? free : undefined, overlay, particles, post: viewMode !== 'free', ...(p ? { frame: p.game.frame } : {}) });
     app.perf.drawMs = performance.now() - td;
     app.perf.draws = renderer.stats.draws;
     app.perf.quads = renderer.stats.quads;

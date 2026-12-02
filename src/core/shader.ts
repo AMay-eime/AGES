@@ -203,6 +203,7 @@ uniform vec2 u_res;
 uniform vec2 u_texel;
 uniform vec4 u_rect;
 uniform float u_time;
+uniform sampler2D u_extra;
 out vec4 o_color;
 vec2 frameUV(vec2 uv) { return (uv - u_rect.xy) / (u_rect.zw - u_rect.xy); }
 vec4 pick(vec2 uv) {
@@ -292,7 +293,27 @@ vec4 effect(vec4 c, vec2 uv) {
   return vec4(col, c.a);
 }
 `,
+  // 下の2つは、描く側が前の準備（明るい所をぼかした絵・前のフレームの絵）を u_extra に渡す。画面全体（PostEffect）用
+  'std:bloom': `// 光のにじみ（ブルーム。明るい所がまわりににじむ。画面全体用）
+uniform float threshold; // 0..1 =0.7 にじみ始める明るさ
+uniform float soft; // 0..1 =0.2 にじみ始めのなめらかさ
+uniform float intensity; // 0..4 =1 にじみの強さ
+uniform float radius; // 0.5..4 =1 にじみの広さ
+uniform vec3 tint; // =#ffffff にじみの色
+vec4 effect(vec4 c, vec2 uv) {
+  return vec4(c.rgb + texture(u_extra, uv).rgb * intensity * tint, c.a);
+}
+`,
+  'std:motionblur': `// 動きのぶれ（前のフレームの絵を残して重ねる残像。速く動く物が尾を引く。画面全体用）
+uniform float amount; // 0..0.95 =0.5 前の絵を残す割合（大きいほど長く尾を引く）
+vec4 effect(vec4 c, vec2 uv) {
+  return vec4(mix(c.rgb, texture(u_extra, uv).rgb, amount), c.a);
+}
+`,
 };
+
+/** 描く側が前の準備をする標準のシェーダー（std:bloom・std:motionblur） */
+export const PREPASS_SHADERS = new Set(['std:bloom', 'std:motionblur']);
 
 export const STD_SHADERS: Map<string, ShaderDef> = new Map(Object.entries(STD_SHADER_CODE).map(([k, code]) => [k, parseShader(k, code)]));
 

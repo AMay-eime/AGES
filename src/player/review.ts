@@ -368,8 +368,8 @@ export function startReview(h: ReviewHost): void {
           while (pendingSteps > 0) { pendingSteps--; stepOnce(); advanced++; }
         }
       }
-      if (mode === 'compare') for (const pn of panes) pn.renderer.draw(pn.game.world, { background: v.background, design: { width: v.width, height: v.height }, overlay: pn.game.overlay(), particles: { dt: advanced / fps }, post: true });
-      else renderer.draw(game.world, { background: v.background, design: { width: v.width, height: v.height }, overlay: game.overlay(), particles: { dt: advanced / fps }, post: true });
+      if (mode === 'compare') for (const pn of panes) pn.renderer.draw(pn.game.world, { background: v.background, design: { width: v.width, height: v.height }, overlay: pn.game.overlay(), particles: { dt: advanced / fps }, post: true, frame: pn.game.frame });
+      else renderer.draw(game.world, { background: v.background, design: { width: v.width, height: v.height }, overlay: game.overlay(), particles: { dt: advanced / fps }, post: true, frame: game.frame });
       h.status.frame = game.frame;
       h.status.scene = game.sceneName;
       const end = replaying && data.replay.end !== undefined ? ` / ${data.replay.end}` : '';
