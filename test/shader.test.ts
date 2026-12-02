@@ -239,3 +239,35 @@ export const wins = defineSystem({
     assert.deepEqual(px(0.75, 0.75), [0, 0, 255], `f${f}: [data] の vec4`);
   }
 });
+
+test('後処理の std:bloom（光のにじみ）・std:motionblur（動きのぶれ）: 描く側で前の準備をする。撮る絵は撮る場所によらない', { skip: !findChrome() && 'Chrome がない' }, async () => {
+  const { decodePng } = await import('../src/project/png.ts');
+  const dir = await fresh();
+  const KEYS = '0-60:@fire;0-60:@move_x=-1';
+  const shot = async (sub: string, frames: string) => {
+    const out = await cmdRun(dir, { frames: '60', keys: KEYS, shot: frames, 'shot-dir': join(dir, sub) });
+    assert.doesNotMatch(out, /⚠/, out);
+    return decodePng(await readFile(join(dir, sub, 'main-f60.png')));
+  };
+  const lum = (png: { w: number; data: ArrayLike<number> }, x0 = 0, y0 = 0, x1 = png.w, y1 = (png.data.length / 4) / png.w) => {
+    let s = 0, n = 0;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const i = (y * png.w + x) * 4; s += png.data[i] + png.data[i + 1] + png.data[i + 2]; n++; }
+    return s / n;
+  };
+  const p = await Project.load(dir);
+  await p.apply([{ op: 'set', path: 'main#vignette.PostEffect.enabled', value: false }], ai);
+  const plain = await shot('plain', '60');
+  // にじみ: 明るい物のまわりが明るくなる
+  await p.apply([{ op: 'set', path: 'main#vignette.PostEffect.enabled', value: true }, { op: 'set', path: 'main#vignette.PostEffect.shader', value: 'std:bloom' }, { op: 'set', path: 'main#vignette.PostEffect.params.threshold', value: 0.4 }, { op: 'set', path: 'main#vignette.PostEffect.params.intensity', value: 2 }], ai);
+  const bloom = await shot('bloom', '60');
+  assert.ok(lum(bloom) > lum(plain) * 1.05, `にじんで明るくなる ${lum(plain)} → ${lum(bloom)}`);
+  // ぶれ: 左へ動いた自機の右に尾が残る。撮る場所（前に撮ったか）によらず同じ絵
+  await p.apply([{ op: 'set', path: 'main#vignette.PostEffect.shader', value: 'std:motionblur' }, { op: 'set', path: 'main#vignette.PostEffect.params.amount', value: 0.8 }], ai);
+  const blur = await shot('blur', '60');
+  const blur2 = await shot('blur2', '30,60');
+  let most = 0;
+  for (let i = 0; i < blur.data.length; i++) if (i % 4 !== 3) most = Math.max(most, Math.abs(blur.data[i] - blur2.data[i]));
+  assert.ok(most <= 3, `前に撮ったかで変わらない（差 ${most}）`);
+  const band = (png: typeof plain) => lum(png, 30, 540, 160, 580);
+  assert.ok(band(blur) > band(plain) + 5, `自機の通った所に尾が残る ${band(plain)} → ${band(blur)}`);
+});

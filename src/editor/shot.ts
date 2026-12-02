@@ -89,7 +89,10 @@ async function shoot(cfg: ShotConfig, hooks?: ShotHooks): Promise<ShotResult> {
   game.particleListeners.push((cmd) => renderer.particles.burst(game.world, cmd.id, cmd.count));
   const play = new RunInput(cfg.keys);
 
-  const draw = () => renderer.draw(game.world, { background: v.background, design: { width: canvas.width, height: canvas.height }, overlay: game.overlay(), particles: { dt: 0 }, post: true });
+  const draw = (trailReset = false) => renderer.draw(game.world, { background: v.background, design: { width: canvas.width, height: canvas.height }, overlay: game.overlay(), particles: { dt: 0 }, post: true, frame: game.frame, trailReset });
+  // 動きのぶれ（std:motionblur）は前のフレームの絵を重ねるので、撮る前の TRAIL フレームを描いておく（そこで残像を消してから。撮る場所によらず同じ絵）
+  const TRAIL = 60;
+  const trails = () => { for (const e of game.world.entities.values()) if (e.c.PostEffect?.shader === 'std:motionblur' && e.c.PostEffect.enabled !== false && game.world.isAlive(e.id)) return true; return false; };
   const capture = async (): Promise<string> => {
     // 画像・フォントが読み込み終わるまで描き直す（描いて初めて読み込みが始まるものもある）。
     // 読み込むものがもう無ければ1回で済ませる（何枚も撮るときに速く）
@@ -140,12 +143,19 @@ async function shoot(cfg: ShotConfig, hooks?: ShotHooks): Promise<ShotResult> {
   const dt = 1 / state.config.fps;
   try {
     for (const t of targets) {
+      let fresh = true;
       while (game.frame < t) {
         const { input } = play.at(game, v.width, v.height);
         game.step(input);
         renderer.particles.update(game.world, dt);
         for (const l of renderer.layers) l.update?.(game.world, dt);
         hooks?.at(game.frame);
+        if (game.frame < t && game.frame >= t - TRAIL && trails()) {
+          // 読み込みの終わっていない絵があれば、待ってから同じフレームを描き直す（前の絵に抜けがないように）
+          draw(fresh);
+          fresh = false;
+          if (!(await Promise.race([renderer.settled().then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 0))]))) { await renderer.settled(); draw(); }
+        }
       }
       const hash = game.hash();
       const snapshot = cfg.dump ? game.snapshot() : undefined;

@@ -123,6 +123,7 @@ AIが毎回読む AGENTS.md には、機能ごとに1行の目次だけを置く
 部品: Effect PostEffect
 - 光らせる・縁取り・溶かす・画面の端を暗くするなどは、物に Effect（その物）か PostEffect（画面全体）を付けて `shader` を選ぶ
 - まず標準の `std:flash` `std:outline` `std:dissolve` `std:desaturate` `std:vignette` `std:crt` で足りるか考える（値の一覧は `ages schema <dir> std:flash` など）
+- 光のにじみは PostEffect の `std:bloom`（threshold より明るい所がにじむ）、動きのぶれ（残像）は `std:motionblur`（amount が前の絵を残す割合）。どちらも画面全体用。UI にかけたくなければ `camera` にゲームのカメラ。ぶれは前のフレームの絵を使うので、`--shot` は撮る前の 60 フレームを描いてから撮る（撮る場所によらず同じ絵）
 - 値は `params.名前`（patch の住所も `…Effect.params.amount`）。動かすのは `ctx.tween(id, { 'Effect.params.amount': 0 }, '名前')`
 - 後処理を UI のカメラにかけたくないときは `PostEffect.camera` にゲームのカメラの ID
 - Effect は1つの物に1つなので、重ねたい効果は1つのシェーダーにまとめて書く

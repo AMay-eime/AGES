@@ -279,7 +279,7 @@ export const PostEffect = defineComponent({
   name: 'PostEffect',
   desc: '画面全体の後処理（標準）。カメラで描き終えた画面に順にかける（端を暗く・ブラウン管ふう・色を抜くなど）',
   fields: {
-    shader: { type: 'asset', kind: 'shader', default: '', desc: 'シェーダー（.frag のファイルか、標準の std:vignette std:crt std:desaturate std:flash）' },
+    shader: { type: 'asset', kind: 'shader', default: '', desc: 'シェーダー（.frag のファイルか、標準の std:vignette std:crt std:desaturate std:flash std:bloom std:motionblur）' },
     params: { type: 'params', of: 'shader', desc: 'シェーダーの調整できる値（uniform）' },
     enabled: { type: 'bool', default: true, desc: 'かけるかどうか' },
     order: { type: 'int', default: 0, min: -1000, max: 1000, desc: 'かける順番（小さい順）' },
