@@ -10,6 +10,7 @@ import { parseDate } from '../core/clock.ts';
 import { RunInput, type RunKeys } from '../core/runinput.ts';
 import { spawnTryout, tryoutGone, tryoutScene } from '../core/tryout.ts';
 import type { Renderer } from '../render/webgl.ts';
+import { Interp } from '../render/interp.ts';
 import type { AudioPlayer } from '../audio/player.ts';
 import type { Devices } from '../input/devices.ts';
 import type { PrefabDoc, ProjectConfig, SceneDoc } from '../core/docs.ts';
@@ -318,14 +319,19 @@ export function startReview(h: ReviewHost): void {
   window.addEventListener('resize', layout);
 
   // ---- 進める ----
+  // 計算の間を補間して描く（再生中だけ。止めている間・コマ送り・早送りは今の値のまま。issue #172）
+  const interps = new WeakMap<Game, Interp>();
+  const interpOf = (g: Game) => { let x = interps.get(g); if (!x) interps.set(g, (x = new Interp())); return x; };
+  const smooth = config.view.smooth !== false;
   const stepOnce = () => {
     // 案くらべ: どの案も同じ入力で1フレームずつ進める
     if (mode === 'compare') {
-      for (const pn of panes) pn.game.step(pn.play.at(pn.game, v.width, v.height).input);
+      for (const pn of panes) { if (smooth) interpOf(pn.game).before(pn.game.world, pn.game.sceneLog.length); pn.game.step(pn.play.at(pn.game, v.width, v.height).input); }
       audio.setBuses(panes[sel].game.audioBuses());
       return;
     }
     const input = play ? play.at(game, v.width, v.height).input : devices.frame();
+    if (smooth) interpOf(game).before(game.world, game.sceneLog.length);
     game.step(input);
     audio.setBuses(game.audioBuses());
     // 見本帳: 出した物がすべて消えたら、少し置いてまた出す
@@ -368,8 +374,13 @@ export function startReview(h: ReviewHost): void {
           while (pendingSteps > 0) { pendingSteps--; stepOnce(); advanced++; }
         }
       }
-      if (mode === 'compare') for (const pn of panes) pn.renderer.draw(pn.game.world, { background: v.background, design: { width: v.width, height: v.height }, overlay: pn.game.overlay(), particles: { dt: advanced / fps }, post: true, frame: pn.game.frame });
-      else renderer.draw(game.world, { background: v.background, design: { width: v.width, height: v.height }, overlay: game.overlay(), particles: { dt: advanced / fps }, post: true, frame: game.frame });
+      const alpha = smooth && !paused && !skipping() && !h.loading() ? acc * fps : 1;
+      const drawOne = (g: Game, r: typeof renderer) => {
+        const back = alpha < 1 ? interpOf(g).apply(g.world, alpha, Math.min(v.width, v.height), g.sceneLog.length) : () => {};
+        try { r.draw(g.world, { background: v.background, design: { width: v.width, height: v.height }, overlay: g.overlay(), particles: { dt: advanced / fps }, post: true, frame: g.frame }); } finally { back(); }
+      };
+      if (mode === 'compare') for (const pn of panes) drawOne(pn.game, pn.renderer);
+      else drawOne(game, renderer);
       h.status.frame = game.frame;
       h.status.scene = game.sceneName;
       const end = replaying && data.replay.end !== undefined ? ` / ${data.replay.end}` : '';

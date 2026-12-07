@@ -58,6 +58,7 @@ AIが毎回読む AGENTS.md には、機能ごとに1行の目次だけを置く
 部品: Camera
 - カメラは標準の Camera（`ages schema <dir> Camera`）。追いかけ・範囲の制限・揺れは自分で書かない（標準のシステム std.camera が動かす）。揺らすのは `ctx.shake(0〜1)`
 - 画面の大きさへの合わせ方は `ages.project.json` の `view.fit`。ゲームのロジックは `ctx.view`（設計の大きさ）だけを使う
+- 計算は `fps` で固定。画面の書き換えが多い（120Hz・144Hz）ときは、描くときだけ前と今の計算の間の位置・向き・大きさで描く（`view.smooth`、既定 true）。出たばかりの物・ワープ・巻き戻す背景のような瞬間移動は、動きから自動で見分けて補間しない。計算の結果（`ages run` の hash）は変わらないので、`fps` は軽い値（60 など）でよい
 
 ## transform: 位置の親子（親と一緒に動く・回る）
 部品: Transform
