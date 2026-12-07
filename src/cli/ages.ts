@@ -46,7 +46,7 @@ export { parseParams } from '../core/runinput.ts';
 import { RUN_DATE, formatDate, parseDate, type DateStart } from '../core/clock.ts';
 import { captureShots, findChrome } from './shot.ts';
 import { Profile } from '../core/profile.ts';
-import { originReport, originSummary, readOrigins, setOrigin, writeOrigins } from '../project/origin.ts';
+import { originReport, originSummary, readOrigins, setOrigin, staleOrigins, writeOrigins } from '../project/origin.ts';
 import type { DrawStats } from '../editor/shot.ts';
 import { MemoryStore } from '../core/save.ts';
 import { languagesOf } from '../core/i18n.ts';
@@ -1327,8 +1327,11 @@ export async function cmdCheck(dir: string): Promise<string> {
   const events = eventWarnings(p.registry.systems, files, codeDefs(files)).map((m) => `\n⚠ ${m}`).join('');
   const ver = versionNote(p.config.engine);
   const verNote = ver ? `\n${ver}` : '';
-  const og = originSummary(await readOrigins(p.dir), p.assets, languagesOf(p.config));
-  const ogNote = og.missing ? `\n⚠ 出どころが未記入のアセット ${og.missing}件（自作・AI 生成・素材のどれか。ages assets <dir> --origin）` : '';
+  const origins = await readOrigins(p.dir);
+  const og = originSummary(origins, p.assets, languagesOf(p.config));
+  const stale = staleOrigins(origins, p.assets);
+  const ogNote = (og.missing ? `\n⚠ 出どころが未記入のアセット ${og.missing}件（自作・AI 生成・素材のどれか。ages assets <dir> --origin）` : '')
+    + (stale.length ? `\n⚠ ファイルのない出どころの記録 ${stale.length}件: ${stale.slice(0, 5).join(', ')}${stale.length > 5 ? ' …' : ''}（名前を変えたなら新しい場所に書き直す。要らなければ ages assets <dir> --origin ${stale[0]} --by none）` : '');
   return withLockReport(p, (errs.length ? errs.map((e) => `error: ${e}`).join('\n') : `ok（シーン${p.docs.scenes.size} プレハブ${p.docs.prefabs.size} コンポーネント${p.registry.components.size} システム${p.registry.systems.length}）`) + warns.map((w) => `\n⚠ ${w}`).join('') + own + events + ogNote + note + missNote + verNote);
 }
 

@@ -969,6 +969,8 @@ export class Renderer {
 
   private upload(t: Tex, src: TexImageSource, filter: 'nearest' | 'linear'): void {
     const gl = this.gl;
+    // 積んである四角を先に描く（このあと curTex を空にするので、描かずに捨てないように。issue #169）
+    this.flush();
     gl.bindTexture(gl.TEXTURE_2D, t.tex);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);

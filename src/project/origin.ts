@@ -35,6 +35,13 @@ export async function writeOrigins(dir: string, o: Origins): Promise<void> {
  */
 export function setOrigin(o: Origins, assets: AssetInfo[], languages: string[], target: string, input: OriginInput, who: 'human' | 'ai', force = false, replace = false): { key: string; text: string } {
   let key = target.replace(/\\/g, '/');
+  // ファイルのない記録（手で消した・前の版で残った）も、none なら消せる
+  const stale = input.by === 'none' ? [key, key.replace(/\/+$/, '') + '/'].find((k) => o[k] && !k.startsWith('$') && !assets.some((a) => a.path === k || a.path.startsWith(k.endsWith('/') ? k : k + '/'))) : undefined;
+  if (stale) {
+    if (o[stale].who === 'human' && who === 'ai' && !force) throw new Error(`★ ${stale} の出どころは人が書いたものです（${describeOrigin(o[stale])}）。消すなら人に確かめて --force`);
+    delete o[stale];
+    return { key: stale, text: `${stale}: 出どころの記録を消しました（ファイルはもうありません）` };
+  }
   if (key.startsWith('$text.')) {
     const lang = key.slice('$text.'.length);
     if (!languages.includes(lang)) throw new Error(`言語 ${lang} はありません（${languages.join(' ')}）`);
@@ -71,7 +78,7 @@ export function setOrigin(o: Origins, assets: AssetInfo[], languages: string[], 
   return { key, text: `${key}${inside}: ${describeOrigin(next)}${hint}${before}${folderNote}` };
 }
 
-/** ファイル・フォルダの場所が変わったら、記録の場所も変える（消したものの記録は残す: 元に戻したときのため） */
+/** ファイル・フォルダの場所が変わったら、記録の場所も変える（消したものは Project.followOrigins が消し、元に戻すと戻す） */
 export function moveOrigins(o: Origins, moves: { from: string; to: string | null; dir?: boolean }[]): boolean {
   let changed = false;
   for (const m of moves) {
@@ -87,6 +94,11 @@ export function moveOrigins(o: Origins, moves: { from: string; to: string | null
     }
   }
   return changed;
+}
+
+/** ファイルのない出どころの記録（ファイルを手で消した・名前を変えた） */
+export function staleOrigins(o: Origins, assets: AssetInfo[]): string[] {
+  return Object.keys(o).filter((k) => !k.startsWith('$') && !assets.some((a) => a.path === k || (k.endsWith('/') && a.path.startsWith(k))));
 }
 
 /** 出どころが未記入のアセット */

@@ -91,3 +91,25 @@ test('ages assets --origin: 書く・一覧・check と書き出しの ⚠（止
   check = await cmdCheck(dir);
   assert.doesNotMatch(check, /出どころ/);
 });
+
+test('removeAsset で消すと出どころの記録も消え、元に戻すと戻る。ファイルのない記録は check が知らせ、--by none で消せる（#170）', async () => {
+  const dir = join(await mkdtemp(join(tmpdir(), 'ages-origin-')), 'g');
+  await cmdInit(dir, 'g');
+  await mkdir(join(dir, 'assets', 'kit'), { recursive: true });
+  for (const f of ['kit/a.png', 'kit/b.png', 'x.png', 'keep.png']) await writeFile(join(dir, 'assets', f), png());
+  await cmdAssets(dir, undefined, { origin: 'assets/kit', by: 'own' });
+  await cmdAssets(dir, undefined, { origin: 'assets/kit/a.png', by: 'ai', tool: 'Claude' });
+  await cmdAssets(dir, undefined, { origin: 'assets/x.png', by: 'own' });
+  await cmdAssets(dir, undefined, { origin: 'assets/keep.png', by: 'own' });
+  const keys = async () => Object.keys(JSON.parse(await readFile(join(dir, 'assets.origin.json'), 'utf8'))).sort();
+  await cmdPatch(dir, [{ op: 'removeAsset', path: 'assets/x.png' }, { op: 'removeAsset', path: 'assets/kit' }], false);
+  assert.deepEqual(await keys(), ['assets/keep.png']);
+  await cmdUndo(dir, {});
+  assert.deepEqual(await keys(), ['assets/keep.png', 'assets/kit/', 'assets/kit/a.png', 'assets/x.png']);
+  // 手で消したファイルの記録: check が知らせ、--by none で消せる
+  const { rm } = await import('node:fs/promises');
+  await rm(join(dir, 'assets', 'x.png'));
+  assert.match(await cmdCheck(dir), /^⚠ ファイルのない出どころの記録 1件: assets\/x\.png/m);
+  assert.match(await cmdAssets(dir, undefined, { origin: 'assets/x.png', by: 'none' }), /assets\/x\.png: 出どころの記録を消しました（ファイルはもうありません）/);
+  assert.doesNotMatch(await cmdCheck(dir), /ファイルのない出どころ/);
+});
