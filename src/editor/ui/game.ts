@@ -18,6 +18,7 @@ import type { ParticleCmd } from '../../core/particles.ts';
 import { drawColliders, makeDraw, visibleRect } from '../stage-draw.ts';
 import { drawGizmo, gizmoFrame, hitGizmo, moveDelta, rotateDelta, scaleFactor, tidyRot, tidyScale, type GizmoFrame, type Handle, type Tool } from '../gizmo.ts';
 import { T } from '../i18n.ts';
+import { Interp } from '../../render/interp.ts';
 
 const SCREENS: [string, number | null][] = [[T('パネルに合わせる'), null], ['16:9', 16 / 9], ['4:3', 4 / 3], ['1:1', 1], [T('9:16（スマホ縦）'), 9 / 16], [T('9:19.5（細長いスマホ縦）'), 9 / 19.5], [T('19.5:9（細長いスマホ横）'), 19.5 / 9]];
 const FIT_LABEL: Record<FitMode, string> = { contain: T('全体を入れる'), cover: T('はみ出しを切る'), stretch: T('伸ばす'), expand: T('広い分だけ周りも見せる'), pixel: T('整数倍だけ') };
@@ -685,6 +686,7 @@ export function gamePanel(app: App): Panel & { canvas: HTMLCanvasElement } {
   // ---------- ループ ----------
   let lastT = performance.now();
   let acc = 0;
+  const interp = new Interp();
   let particleGame: unknown;
   app.on('particles', (cmd) => {
     const c = cmd as ParticleCmd;
@@ -703,7 +705,7 @@ export function gamePanel(app: App): Panel & { canvas: HTMLCanvasElement } {
       let n = 0;
       const most = Math.ceil(5 * Math.max(1, app.playSpeed));
       const t0 = performance.now();
-      while (acc >= step && n++ < most && app.play) { app.tick(); acc -= step; }
+      while (acc >= step && n++ < most && app.play) { interp.before(app.play.game.world, app.play.game.sceneLog.length); app.tick(); acc -= step; }
       if (n) app.perf.stepMs = (performance.now() - t0) / n;
       if (n) app.emit('frame');
     } else acc = 0;
@@ -723,7 +725,12 @@ export function gamePanel(app: App): Panel & { canvas: HTMLCanvasElement } {
     const particles = p ? { dt: p.paused || p.loading ? 0 : dt } : { dt, preview: selId ? [selId] : [] };
     const td = performance.now();
     renderer.usePackages(app.registry?.packages ?? []);
-    renderer.draw(w, { background: app.state.config.view.background, design: d, view: viewMode === 'free' ? free : undefined, overlay, particles, post: viewMode !== 'free', ...(p ? { frame: p.game.frame } : {}) });
+    // 再生中は、計算の間を補間して描く（止めている間・コマ送りは今の値のまま。issue #172）
+    const smooth = p && !p.paused && !p.loading && app.state.config.view.smooth !== false && p.game.world === w;
+    const back = smooth ? interp.apply(w, acc / (1 / app.state.config.fps), Math.min(app.state.config.view.width, app.state.config.view.height), p.game.sceneLog.length) : () => {};
+    try {
+      renderer.draw(w, { background: app.state.config.view.background, design: d, view: viewMode === 'free' ? free : undefined, overlay, particles, post: viewMode !== 'free', ...(p ? { frame: p.game.frame } : {}) });
+    } finally { back(); }
     app.perf.drawMs = performance.now() - td;
     app.perf.draws = renderer.stats.draws;
     app.perf.quads = renderer.stats.quads;

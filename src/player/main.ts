@@ -17,6 +17,7 @@ import type { TableDoc } from '../core/table.ts';
 import type { SheetDef } from '../core/sheet.ts';
 import type { AssetKind } from '../core/schema.ts';
 import { startReview, type ReviewData } from './review.ts';
+import { Interp } from '../render/interp.ts';
 
 /** ages export が書く project.json */
 export interface ExportBundle {
@@ -209,6 +210,9 @@ async function main(): Promise<void> {
   let last = performance.now();
   let acc = 0;
   const step = 1 / b.config.fps;
+  // 計算の間を補間して描く（画面の書き換えが計算より多いとき。issue #172）
+  const interp = b.config.view.smooth === false ? null : new Interp();
+  const short = Math.min(v.width, v.height);
   function loop(now: number): void {
     if (status.error) return;
     requestAnimationFrame(loop);
@@ -219,13 +223,17 @@ async function main(): Promise<void> {
         acc += dt;
         let n = 0;
         while (acc >= step && n++ < 5) {
+          interp?.before(game.world, game.sceneLog.length);
           game.step(devices.frame());
           audio.setBuses(game.audioBuses());
           acc -= step;
         }
       } else acc = 0;
       const overlay = status.loading ? { color: game.transition?.color ?? '#000000', alpha: game.transition ? 1 : 0 } : game.overlay();
-      renderer.draw(game.world, { background: v.background, design: { width: v.width, height: v.height }, overlay, particles: { dt: status.loading ? 0 : dt }, post: true, frame: game.frame });
+      const back = interp && !status.loading ? interp.apply(game.world, acc / step, short, game.sceneLog.length) : () => {};
+      try {
+        renderer.draw(game.world, { background: v.background, design: { width: v.width, height: v.height }, overlay, particles: { dt: status.loading ? 0 : dt }, post: true, frame: game.frame });
+      } finally { back(); }
       status.frame = game.frame;
       status.scene = game.sceneName;
     } catch (e) {

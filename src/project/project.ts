@@ -782,6 +782,7 @@ export class Project {
         seen.add(cur);
       }
     }
+    if (this.config.view.smooth !== undefined && typeof this.config.view.smooth !== 'boolean') errs.push(`ages.project.json の view.smooth は true か false です（計算の間を補間して描くか。既定 true）`);
     if (this.config.view.fit && !FIT_MODES.includes(this.config.view.fit)) {
       errs.push(`ages.project.json の view.fit="${this.config.view.fit}" は ${FIT_MODES.join(' | ')} のどれかです${suggest(this.config.view.fit, FIT_MODES)}`);
     }
