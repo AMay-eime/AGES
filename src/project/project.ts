@@ -1168,12 +1168,25 @@ export class Project {
   }
 
   /** 言語ごとの未訳（訳が空の行） */
-  /** ファイルの場所が変わったら、出どころの記録（assets.origin.json）の場所も変える */
+  /**
+   * ファイルの場所が変わったら、出どころの記録（assets.origin.json）の場所も変える。
+   * 消したファイル（フォルダなら中のファイル）の記録は消し、元に戻したら戻す（消した記録は、その操作の控えに持つ。issue #170）
+   */
   private async followOrigins(moves: FileMove[]): Promise<void> {
-    const list = moves.flatMap((m) => (m.kind === 'move' ? [{ from: m.from, to: m.to, dir: m.dir }] : []));
-    if (!list.length) return;
+    if (!moves.length) return;
     const o = await readOrigins(this.dir);
-    if (moveOrigins(o, list)) await writeOrigins(this.dir, o);
+    let changed = false;
+    const under = (key: string, path: string, dir: boolean) => { const bare = key.replace(/\/$/, ''); return bare === path || (dir && bare.startsWith(path + '/')); };
+    for (const m of moves) {
+      if (m.kind === 'move') changed = moveOrigins(o, [{ from: m.from, to: m.to, dir: m.dir }]) || changed;
+      else if (m.kind === 'delete') {
+        const gone = m.origins ?? Object.fromEntries(Object.entries(o).filter(([k]) => under(k, m.path, m.dir)));
+        if (Object.keys(gone).length) { m.origins = gone; for (const k of Object.keys(gone)) delete o[k]; changed = true; }
+      } else if (m.kind === 'create' && m.origins) {
+        for (const [k, v] of Object.entries(m.origins)) if (!o[k]) { o[k] = v as never; changed = true; }
+      }
+    }
+    if (changed) await writeOrigins(this.dir, o);
   }
 
   missingText(): Map<string, string[]> {

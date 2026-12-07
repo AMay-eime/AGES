@@ -19,8 +19,8 @@ export interface DocState {
  */
 export type FileMove =
   | { kind: 'move'; from: string; to: string; dir: boolean }
-  | { kind: 'delete'; path: string; dir: boolean; trash: string }
-  | { kind: 'create'; path: string; dir: boolean; trash: string }
+  | { kind: 'delete'; path: string; dir: boolean; trash: string; origins?: Record<string, unknown> }
+  | { kind: 'create'; path: string; dir: boolean; trash: string; origins?: Record<string, unknown> }
   | { kind: 'replace'; path: string; oldTrash: string; newTrash: string };
 
 /** 逆の操作（逆の順に行う） */
